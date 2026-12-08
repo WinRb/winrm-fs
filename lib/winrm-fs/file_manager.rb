@@ -61,33 +61,14 @@ module WinRM
       # Downloads the specified remote file to the specified local path
       # @param [String] The full path on the remote machine
       # @param [String] The full path to write the file to locally
-      # rubocop:disable Metrics/MethodLength
       def download(remote_path, local_path, chunk_size = 1024 * 1024, first = true)
-        @logger.debug("downloading: #{remote_path} -> #{local_path} #{chunk_size}")
-        index = 0
-        output = _output_from_file(remote_path, chunk_size, index)
-        return download_dir(remote_path, local_path, chunk_size, first) if output.exitcode == 2
-
-        return false if output.exitcode >= 1
-
-        File.open(local_path, 'wb') do |fd|
-          out = _write_file(fd, output)
-          index += out.length
-          until out.empty?
-            output = _output_from_file(remote_path, chunk_size, index)
-            return false if output.exitcode >= 1
-
-            out = _write_file(fd, output)
-            index += out.length
-          end
+        @connection.shell(:powershell) do |shell|
+          download_path(shell, remote_path, local_path, chunk_size, first)
         end
-        true
       end
-      # rubocop:enable Metrics/MethodLength
 
       def _output_from_file(remote_path, chunk_size, index)
-        script = WinRM::FS::Scripts.render('download', path: remote_path, chunk_size: chunk_size, index: index)
-        ps_run(script)
+        ps_run(download_script(remote_path, chunk_size, index))
       end
 
       def _write_file(tofd, output)
@@ -158,12 +139,41 @@ module WinRM
         end
       end
 
-      def download_dir(remote_path, local_path, chunk_size, first)
+      # rubocop:disable Metrics/MethodLength
+      def download_path(shell, remote_path, local_path, chunk_size, first)
+        @logger.debug("downloading: #{remote_path} -> #{local_path} #{chunk_size}")
+        index = 0
+        output = shell.run(download_script(remote_path, chunk_size, index))
+        return download_dir(shell, remote_path, local_path, chunk_size, first) if output.exitcode == 2
+
+        return false if output.exitcode >= 1
+
+        File.open(local_path, 'wb') do |fd|
+          out = _write_file(fd, output)
+          index += out.length
+          until out.empty?
+            output = shell.run(download_script(remote_path, chunk_size, index))
+            return false if output.exitcode >= 1
+
+            out = _write_file(fd, output)
+            index += out.length
+          end
+        end
+        true
+      end
+      # rubocop:enable Metrics/MethodLength
+
+      def download_script(remote_path, chunk_size, index)
+        WinRM::FS::Scripts.render('download', path: remote_path, chunk_size: chunk_size, index: index)
+      end
+
+      def download_dir(shell, remote_path, local_path, chunk_size, first)
         local_path = File.join(local_path, File.basename(remote_path.to_s)) if first
         FileUtils.mkdir_p(local_path) unless File.directory?(local_path)
         command = "Get-ChildItem #{remote_path} | Select-Object Name"
-        @connection.shell(:powershell) { |e| e.run(command) }.stdout.strip.split(/\n/).drop(2).each do |file|
-          download(File.join(remote_path.to_s, file.strip), File.join(local_path, file.strip), chunk_size, false)
+        shell.run(command).stdout.strip.split(/\n/).drop(2).each do |file|
+          name = file.strip
+          download_path(shell, File.join(remote_path.to_s, name), File.join(local_path, name), chunk_size, false)
         end
       end
     end
